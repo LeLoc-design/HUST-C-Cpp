@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#eef6fb">
+  <title>SMART DEVICE | Điều khiển máy lọc không khí</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="SMART DEVICE trang chủ">
+        <span class="brand-mark" aria-hidden="true">✳</span>
+        <span><strong>SMART DEVICE</strong><small>AIR QUALITY CONTROL</small></span>
+      </a>
+      <span class="demo-tag"><span class="dot"></span> BẢN DEMO</span>
+    </header>
+
+    <section class="welcome">
+      <p class="eyebrow">BẢNG ĐIỀU KHIỂN</p>
+      <h1>Không khí trong lành,<br><span>bắt đầu từ một chạm.</span></h1>
+      <p class="intro">Quản lý trạng thái máy lọc không khí của bạn ngay trên website.</p>
+    </section>
+
+    <section class="dashboard" aria-label="Điều khiển máy lọc không khí">
+      <article class="device-card">
+        <div class="card-heading">
+          <div>
+            <p class="eyebrow">THIẾT BỊ CỦA BẠN</p>
+            <h2>Máy lọc không khí</h2>
+            <p class="device-id">AIR PURIFIER · THIẾT BỊ 01</p>
+          </div>
+          <span class="device-icon" aria-hidden="true">〰</span>
+        </div>
+
+        <div class="device-visual" aria-hidden="true">
+          <div class="air air-one"></div><div class="air air-two"></div>
+          <div class="purifier">
+            <div class="purifier-top"></div>
+            <div class="purifier-screen"></div>
+            <div class="purifier-grill"></div>
+            <div class="purifier-base"></div>
+          </div>
+          <div class="floor-shadow"></div>
+        </div>
+
+        <div class="status-row">
+          <div>
+            <p class="eyebrow">TRẠNG THÁI HIỆN TẠI</p>
+            <div class="status-text" id="statusText"><span class="status-dot off"></span> Đang tắt</div>
+          </div>
+          <span class="connection-pill" id="connectionStatus">Chưa kết nối phần cứng</span>
+        </div>
+
+        <div class="controls">
+          <button class="control-button on-button" id="onButton" type="button">
+            <span class="power-symbol" aria-hidden="true">⏻</span> Bật máy
+          </button>
+          <button class="control-button off-button" id="offButton" type="button" disabled>
+            <span class="power-symbol" aria-hidden="true">⏻</span> Tắt máy
+          </button>
+        </div>
+        <p class="feedback" id="feedback" role="status" aria-live="polite">Chế độ mô phỏng: nút bấm chỉ thay đổi trạng thái trên màn hình.</p>
+      </article>
+
+      <aside class="info-card">
+        <div class="info-icon" aria-hidden="true">⌁</div>
+        <p class="eyebrow">KẾT NỐI THIẾT BỊ</p>
+        <h3>Sẵn sàng kết nối</h3>
+        <p>Website hiện là bản giao diện mẫu. Để điều khiển máy thật, cần xác định bộ điều khiển và phương thức giao tiếp tương thích.</p>
+        <div class="info-divider"></div>
+        <div class="info-line"><span>Giao thức</span><strong>Chưa cấu hình MQTT</strong></div>
+        <div class="info-line"><span>Thiết bị</span><strong>Air Purifier 01</strong></div>
+        <div class="info-line"><span>Chế độ</span><strong>Mô phỏng giao diện</strong></div>
+      </aside>
+    </section>
+
+    <footer>
+      <span>SMART DEVICE</span>
+      <span>Giao diện điều khiển máy lọc không khí</span>
+    </footer>
+  </main>
+  <script src="script.js"></script>
+</body>
+</html>
