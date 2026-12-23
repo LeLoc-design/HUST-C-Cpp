@@ -5,29 +5,40 @@
 #include <PubSubClient.h>
 #include <string.h>
 
-// ==================================================
-// 1. WIFI CONFIGURATION
-// ==================================================
+// =================================================
+// 1. HARDWARE CONFIGURATION
+// =================================================
+
+const int MQ_PIN = 34;
+const int SERVO_PIN = 33;
+const int RELAY_PIN = 26;
+const int BUZZER_PIN = 25;
+
+// =================================================
+// 2. WIFI CONFIGURATION
+// =================================================
 
 WiFiMulti wifiMulti;
 
+// Thay bằng thông tin Wi-Fi của bạn
 const char* WIFI_HOME_SSID = "TP-Link_A222";
 const char* WIFI_HOME_PASS = "11111111890";
 
 const char* WIFI_SCHOOL_SSID = "HUST-Student";
 const char* WIFI_SCHOOL_PASS = "12345678";
 
-// ==================================================
-// 2. EMQX CONFIGURATION
-// ==================================================
+// =================================================
+// 3. EMQX MQTT CONFIGURATION
+// =================================================
 
 const char* MQTT_HOST =
   "k0b52afc.aka.us-east-1.emqxsl.com";
 
 const int MQTT_PORT = 8883;
 
-const char* MQTT_USER = "smartdevice_web";
-const char* MQTT_PASS = "Leloc@2712";
+// Dùng tài khoản ESP32 đã tạo trên EMQX
+const char* MQTT_USERNAME = "smartdevice_web";
+const char* MQTT_PASSWORD = "Leloc@2712";
 
 const char* TOPIC_SET =
   "smartdevice/airpurifier/set";
@@ -35,12 +46,12 @@ const char* TOPIC_SET =
 const char* TOPIC_STATE =
   "smartdevice/airpurifier/state";
 
-// ==================================================
-// 3. CA CERTIFICATE
-// ==================================================
+// =================================================
+// 4. CA CERTIFICATE
+// =================================================
 
-// Dan noi dung PEM that vao day.
-// Phai co BEGIN CERTIFICATE va END CERTIFICATE.
+// Dán TOÀN BỘ chứng chỉ CA PEM thật vào đây.
+// Không dán URL. Không giữ dòng PASTE_CA_CERTIFICATE.
 
 const char* root_ca = R"EOF(
 -----BEGIN CERTIFICATE-----
@@ -67,27 +78,22 @@ MrY=
 -----END CERTIFICATE-----
 )EOF";
 
-bool caReady = false;
-
-// ==================================================
-// 4. MQTT OBJECTS
-// ==================================================
+// =================================================
+// 5. MQTT CLIENT
+// =================================================
 
 WiFiClientSecure espClient;
 PubSubClient mqttClient(espClient);
 
-// ==================================================
-// 5. HARDWARE CONFIGURATION
-// ==================================================
+unsigned long lastWifiAttempt = 0;
+unsigned long lastMqttAttempt = 0;
 
-const int MQ_PIN = 34;
-const int SERVO_PIN = 33;
-const int RELAY_PIN = 26;
-const int BUZZER_PIN = 25;
+const unsigned long WIFI_INTERVAL = 2000;
+const unsigned long MQTT_INTERVAL = 5000;
 
-// ==================================================
-// 6. SENSOR PARAMETERS
-// ==================================================
+// =================================================
+// 6. SENSOR AND DEVICE SETTINGS
+// =================================================
 
 const int ON_MV = 150;
 const int OFF_MV = 105;
@@ -97,172 +103,161 @@ const unsigned long ON_MS = 2000;
 const unsigned long OFF_MS = 3000;
 const unsigned long SAMPLE_MS = 200;
 
-// ==================================================
-// 7. SYSTEM VARIABLES
-// ==================================================
+const unsigned long BUZZER_ON_MS = 500;
+const unsigned long BUZZER_PERIOD_MS = 20000;
 
 bool ventilation = false;
 bool automaticMode = true;
 bool warmed = false;
 bool waiting = false;
+bool buzzerOn = false;
 
-unsigned long startAt;
-unsigned long lastSample;
-unsigned long since;
-unsigned long lastReport;
+unsigned long startAt = 0;
+unsigned long lastSample = 0;
+unsigned long since = 0;
+unsigned long lastReport = 0;
+unsigned long buzzerCycleStart = 0;
 
-unsigned long lastWifiCheck = 0;
-unsigned long lastMqttAttempt = 0;
-unsigned long lastStatePublish = 0;
+// =================================================
+// 7. SERVO CONTROL - ESP32 CORE 4.0.0
+// =================================================
 
-const unsigned long WIFI_CHECK_MS = 1000;
-const unsigned long MQTT_RETRY_MS = 5000;
-const unsigned long STATE_REPORT_MS = 1000;
+void setServo(bool on) {
+  // Giữ xung servo theo bản code mới của bạn
+  const unsigned long pulse = on ? 1700UL : 1300UL;
 
-// ==================================================
-// 8. CHECK CA CERTIFICATE
-// ==================================================
+  const uint32_t duty =
+    (pulse * 16384UL + 10000UL) / 20000UL;
 
-bool checkCA() {
-
-  bool hasBegin =
-    strstr(root_ca, "-----BEGIN CERTIFICATE-----") != nullptr;
-
-  bool hasEnd =
-    strstr(root_ca, "-----END CERTIFICATE-----") != nullptr;
-
-  bool isPlaceholder =
-    strstr(root_ca, "DAN_NOI_DUNG_CA_CERTIFICATE") != nullptr;
-
-  return hasBegin && hasEnd && !isPlaceholder;
+  ledcWrite(SERVO_PIN, duty);
 }
 
-// ==================================================
-// 9. PUBLISH DEVICE STATE
-// ==================================================
+// =================================================
+// 8. MQTT STATE PUBLISH
+// =================================================
 
 void publishState() {
-
   if (!mqttClient.connected()) {
     return;
   }
 
   const char* state = ventilation ? "ON" : "OFF";
 
-  bool success = mqttClient.publish(
+  bool ok = mqttClient.publish(
     TOPIC_STATE,
     state,
     true
   );
 
-  if (success) {
-
-    Serial.print("MQTT da gui trang thai: ");
+  if (ok) {
+    Serial.print("MQTT STATE: ");
     Serial.println(state);
-
-    lastStatePublish = millis();
-
-  }
-  else {
-
-    Serial.println("MQTT gui trang thai that bai");
-
+  } else {
+    Serial.println("MQTT: Publish state failed");
   }
 }
 
-// ==================================================
+// =================================================
+// 9. BUZZER CONTROL
+// =================================================
+
+void setBuzzer(bool on) {
+  buzzerOn = on;
+  digitalWrite(BUZZER_PIN, on ? HIGH : LOW);
+}
+
+void updateBuzzer(unsigned long now) {
+  if (!ventilation) {
+    return;
+  }
+
+  unsigned long elapsed = now - buzzerCycleStart;
+
+  if (elapsed >= BUZZER_PERIOD_MS) {
+    elapsed %= BUZZER_PERIOD_MS;
+    buzzerCycleStart = now - elapsed;
+  }
+
+  const bool shouldBeOn =
+    elapsed < BUZZER_ON_MS;
+
+  if (shouldBeOn != buzzerOn) {
+    setBuzzer(shouldBeOn);
+  }
+}
+
+// =================================================
 // 10. DEVICE CONTROL
-// ==================================================
+// =================================================
 
 void setVentilation(bool on) {
+  const bool changed = ventilation != on;
 
-  bool changed = (ventilation != on);
+  if (on && !ventilation) {
+    buzzerCycleStart = millis();
+    setBuzzer(true);
+  } else if (!on) {
+    setBuzzer(false);
+  }
 
   ventilation = on;
   waiting = false;
 
-  // Relay
   digitalWrite(RELAY_PIN, on ? HIGH : LOW);
 
-  // Buzzer
-  digitalWrite(BUZZER_PIN, on ? HIGH : LOW);
+  setServo(on);
 
-  // Servo: Core 4.0.0
-  const int angle = on ? 80 : 10;
-
-  const unsigned long pulse =
-    544UL + (1856UL * angle + 90UL) / 180UL;
-
-  const unsigned long duty =
-    (pulse * 16384UL + 10000UL) / 20000UL;
-
-  ledcWrite(SERVO_PIN, duty);
-
-  Serial.println(
-    on ? "THIET BI BAT" : "THIET BI TAT"
-  );
+  Serial.print("DEVICE: ");
+  Serial.println(on ? "ON" : "OFF");
 
   if (changed) {
     publishState();
   }
 }
 
-// ==================================================
-// 11. MQTT CALLBACK
-// ==================================================
+// =================================================
+// 11. MQTT MESSAGE CALLBACK
+// =================================================
 
 void mqttCallback(
   char* topic,
   byte* payload,
   unsigned int length
 ) {
-
-  String received = "";
+  String message;
 
   for (unsigned int i = 0; i < length; i++) {
-    received += (char)payload[i];
+    message += (char)payload[i];
   }
 
-  received.trim();
+  message.trim();
 
-  Serial.print("MQTT Topic: ");
+  Serial.print("MQTT TOPIC: ");
   Serial.println(topic);
 
-  Serial.print("MQTT Payload: ");
-  Serial.println(received);
+  Serial.print("MQTT COMMAND: ");
+  Serial.println(message);
 
-  if (strcmp(topic, TOPIC_SET) == 0) {
+  if (strcmp(topic, TOPIC_SET) != 0) {
+    return;
+  }
 
-    if (received == "ON") {
-
-      automaticMode = false;
-      setVentilation(true);
-      publishState();
-
-    }
-    else if (received == "OFF") {
-
-      automaticMode = false;
-      setVentilation(false);
-      publishState();
-
-    }
-    else {
-
-      Serial.println("Lenh MQTT khong hop le");
-
-    }
+  if (message == "ON") {
+    automaticMode = false;
+    setVentilation(true);
+  } else if (message == "OFF") {
+    automaticMode = false;
+    setVentilation(false);
+  } else {
+    Serial.println("MQTT: Unknown command");
   }
 }
 
-// ==================================================
-// 12. WIFI SETUP
-// ==================================================
+// =================================================
+// 12. WIFI CONNECTION
+// =================================================
 
 void setupWiFi() {
-
-  WiFi.mode(WIFI_STA);
-
   wifiMulti.addAP(
     WIFI_HOME_SSID,
     WIFI_HOME_PASS
@@ -273,20 +268,55 @@ void setupWiFi() {
     WIFI_SCHOOL_PASS
   );
 
-  Serial.println("Da khai bao cac mang Wi-Fi");
+  Serial.println("WIFI: Connecting...");
 }
 
-// ==================================================
-// 13. MQTT CONNECTION
-// ==================================================
-
-void reconnectMQTT() {
-
-  if (WiFi.status() != WL_CONNECTED) {
+void updateWiFi() {
+  if (WiFi.status() == WL_CONNECTED) {
     return;
   }
 
-  if (!caReady) {
+  unsigned long now = millis();
+
+  if (now - lastWifiAttempt < WIFI_INTERVAL) {
+    return;
+  }
+
+  lastWifiAttempt = now;
+
+  Serial.println("WIFI: Trying available networks...");
+
+  if (wifiMulti.run() == WL_CONNECTED) {
+    Serial.println("WIFI: CONNECTED");
+
+    Serial.print("WIFI IP: ");
+    Serial.println(WiFi.localIP());
+
+    Serial.print("WIFI SSID: ");
+    Serial.println(WiFi.SSID());
+  }
+}
+
+// =================================================
+// 13. MQTT CONNECTION
+// =================================================
+
+void setupMQTT() {
+  espClient.setCACert(root_ca);
+
+  mqttClient.setServer(
+    MQTT_HOST,
+    MQTT_PORT
+  );
+
+  mqttClient.setCallback(mqttCallback);
+  mqttClient.setKeepAlive(30);
+  mqttClient.setSocketTimeout(5);
+  mqttClient.setBufferSize(256);
+}
+
+void updateMQTT() {
+  if (WiFi.status() != WL_CONNECTED) {
     return;
   }
 
@@ -296,253 +326,188 @@ void reconnectMQTT() {
 
   unsigned long now = millis();
 
-  if (now - lastMqttAttempt < MQTT_RETRY_MS) {
+  if (now - lastMqttAttempt < MQTT_INTERVAL) {
     return;
   }
 
   lastMqttAttempt = now;
 
-  Serial.println("Dang ket noi EMQX...");
+  Serial.println("MQTT: Connecting to EMQX...");
 
   String clientId =
-    "ESP32-AirPurifier-" + WiFi.macAddress();
-
-  clientId.replace(":", "");
+    "ESP32_AIR_PURIFIER_" +
+    String((uint32_t)(ESP.getEfuseMac()), HEX);
 
   if (mqttClient.connect(
-        clientId.c_str(),
-        MQTT_USER,
-        MQTT_PASS
-      )) {
+    clientId.c_str(),
+    MQTT_USERNAME,
+    MQTT_PASSWORD
+  )) {
+    Serial.println("MQTT: CONNECTED TO EMQX");
 
-    Serial.println("DA KET NOI EMQX!");
-
-    if (mqttClient.subscribe(TOPIC_SET)) {
-
-      Serial.println("DA DANG KY TOPIC SET");
-
+    if (mqttClient.subscribe(TOPIC_SET, 0)) {
+      Serial.println("MQTT: SUBSCRIBED SET TOPIC");
+    } else {
+      Serial.println("MQTT: SUBSCRIBE FAILED");
     }
 
+    // Gửi trạng thái hiện tại khi kết nối lại
     publishState();
 
-  }
-  else {
-
-    Serial.print("MQTT loi: ");
+  } else {
+    Serial.print("MQTT: CONNECTION FAILED, STATE = ");
     Serial.println(mqttClient.state());
-
   }
 }
 
-// ==================================================
+// =================================================
 // 14. SETUP
-// ==================================================
+// =================================================
 
 void setup() {
-
   Serial.begin(115200);
 
-  // Hardware
   pinMode(MQ_PIN, INPUT);
   pinMode(RELAY_PIN, OUTPUT);
   pinMode(BUZZER_PIN, OUTPUT);
 
-  // Servo API: ESP32 Core 4.0.0
+  digitalWrite(RELAY_PIN, LOW);
+  setBuzzer(false);
+
+  // ESP32 Arduino Core 4.0.0 LEDC API
   if (!ledcAttach(SERVO_PIN, 50, 14)) {
-
-    Serial.println("LOI KHOI TAO SERVO!");
-
+    Serial.println("SERVO: LEDC ATTACH FAILED");
   }
 
-  setVentilation(false);
+  setServo(false);
 
-  // Sensor timing
   startAt = millis();
   lastSample = startAt - SAMPLE_MS;
   lastReport = startAt - 1000UL;
 
-  // Wi-Fi
   setupWiFi();
+  setupMQTT();
 
-  // CA Certificate
-  caReady = checkCA();
+  Serial.println("--------------------------------");
+  Serial.println("SMART DEVICE - ESP32 MQTT");
+  Serial.println("--------------------------------");
 
-  if (caReady) {
+  Serial.println(
+    "D34: ON >= 150mV / 2s, OFF <= 105mV / 3s"
+  );
 
-    espClient.setCACert(root_ca);
-    Serial.println("CA CERTIFICATE DA KHAI BAO");
+  Serial.println(
+    "Buzzer: 0.5s ON / 19.5s OFF"
+  );
 
-  }
-  else {
+  Serial.println(
+    "Serial: 1=ON, 0=OFF, A=AUTO"
+  );
 
-    Serial.println("CHUA CO CA CERTIFICATE PEM HOP LE");
-
-  }
-
-  // MQTT
-  mqttClient.setServer(MQTT_HOST, MQTT_PORT);
-  mqttClient.setCallback(mqttCallback);
-  mqttClient.setBufferSize(256);
-  mqttClient.setKeepAlive(30);
-  mqttClient.setSocketTimeout(5);
-
-  Serial.println("ESP32 EMQX SYSTEM STARTED");
-  Serial.println("Gui 1 = BAT");
-  Serial.println("Gui 0 = TAT");
-  Serial.println("Gui A = TU DONG");
+  Serial.println("--------------------------------");
 }
 
-// ==================================================
+// =================================================
 // 15. MAIN LOOP
-// ==================================================
+// =================================================
 
 void loop() {
 
-  unsigned long now = millis();
-
-  // 1. WIFI
-  if (now - lastWifiCheck >= WIFI_CHECK_MS) {
-
-    lastWifiCheck = now;
-
-    wifiMulti.run();
-
-    if (WiFi.status() == WL_CONNECTED) {
-
-      reconnectMQTT();
-
-    }
-
-  }
-
-  // 2. MQTT
+  // MQTT phải được xử lý liên tục
   if (mqttClient.connected()) {
-
     mqttClient.loop();
-
   }
 
-  // 3. SERIAL CONTROL
-  while (Serial.available() > 0) {
+  // Cập nhật Wi-Fi và MQTT
+  updateWiFi();
+  updateMQTT();
 
+  // Điều khiển thử qua Serial
+  while (Serial.available() > 0) {
     int c = Serial.read();
 
     if (c == '1') {
-
       automaticMode = false;
       setVentilation(true);
-
-    }
-    else if (c == '0') {
-
+    } else if (c == '0') {
       automaticMode = false;
       setVentilation(false);
-
-    }
-    else if (c == 'a' || c == 'A') {
-
+    } else if (c == 'a' || c == 'A') {
       automaticMode = true;
       waiting = false;
 
-      Serial.println("CHUYEN SANG CHE DO TU DONG");
-
+      Serial.println("MODE: AUTOMATIC");
     }
-
   }
 
-  // 4. PUBLISH STATE PERIODICALLY
-  if (mqttClient.connected() &&
-      now - lastStatePublish >= STATE_REPORT_MS) {
+  unsigned long now = millis();
 
-    publishState();
+  updateBuzzer(now);
 
-  }
-
-  // 5. SENSOR SAMPLING
   if (now - lastSample < SAMPLE_MS) {
-
     delay(10);
     return;
-
   }
 
   lastSample = now;
 
   if (now - startAt >= WARM_MS) {
-
     warmed = true;
-
   }
 
+  // Read MQ135
   unsigned long sum = 0;
 
   for (int i = 0; i < 8; i++) {
-
     sum += analogReadMilliVolts(MQ_PIN);
-
   }
 
   int mv = (sum + 4) / 8;
 
-  // 6. AUTOMATIC CONTROL
-  bool change = ventilation
-    ? mv <= OFF_MV
-    : mv >= ON_MV;
+  // Automatic control
+  bool change =
+    ventilation ? mv <= OFF_MV : mv >= ON_MV;
 
   if (!automaticMode || !warmed || !change) {
-
     waiting = false;
 
-  }
-  else if (!waiting) {
-
+  } else if (!waiting) {
     since = now;
     waiting = true;
 
-  }
-  else if (now - since >=
-           (ventilation ? OFF_MS : ON_MS)) {
-
+  } else if (
+    now - since >=
+    (ventilation ? OFF_MS : ON_MS)
+  ) {
     setVentilation(!ventilation);
-
   }
 
-  // 7. SERIAL REPORT
+  // Serial reporting
   if (now - lastReport >= 1000UL) {
-
     lastReport = now;
 
     if (!automaticMode) {
-
-      Serial.print("THU TAY");
-
-    }
-    else if (!warmed) {
-
-      Serial.print("LAM NONG ");
+      Serial.print("MANUAL");
+    } else if (!warmed) {
+      Serial.print("WARMING ");
 
       Serial.print(
         (WARM_MS - (now - startAt) + 999UL) / 1000UL
       );
 
       Serial.print(" s");
-
-    }
-    else {
-
+    } else {
       Serial.print("AUTO");
-
     }
 
     Serial.print(" | D34 = ");
     Serial.print(mv);
-    Serial.print(" mV | ");
+    Serial.print(" mV");
 
-    Serial.println(
-      ventilation
-        ? "Quat + coi BAT | 80 do"
-        : "Quat + coi TAT | 10 do"
-    );
+    Serial.print(" | FAN ");
+    Serial.print(ventilation ? "ON" : "OFF");
 
+    Serial.print(" | BUZZER ");
+    Serial.println(buzzerOn ? "ON" : "OFF");
   }
 }
